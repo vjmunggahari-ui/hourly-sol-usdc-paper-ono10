@@ -13,14 +13,16 @@ Deterministic hourly paper-trading bot for the `solana-bars-1h` replay
 Beat equal-weight buy-and-hold without knowing the regime in advance:
 
 - **Regime sizing** — median 24-bar return and breadth across the universe
-  set position count (2–4) and size (12–22% of equity). Weak tape trades
-  small and rarely; strong tape concentrates near the weight cap.
-- **Entries** — washed-out dips that have started to bounce (≥2.5% below the
-  24-bar high, 3-bar return turning up), trend pullbacks, and confirmed
-  momentum breakouts. No falling knives, no chasing vertical spikes.
+  set position count (2–3) and size (8–16% of equity). Weak tape trades
+  small and rarely. Smaller slices beat larger ones in local replay:
+  impact plus fees punish concentration in thin meme pools.
+- **Entries** — only washed-out dips that have started to bounce (≥2.5%
+  below the 24-bar high, 3-bar return ≥ +0.5%), after a full 24-bar
+  lookback. Breakout and trend-pullback entries were tested and removed:
+  they churned fees and lost in both directions. No falling knives.
 - **Mechanical exits** — −2% hard stop, +1.6% take-profit (bank the bounce;
   round-trip costs are ~0.3%), trailing stop off the peak close, trend
-  break, and a 14-bar time stop. A 4-bar cooldown prevents churn.
+  break, and a 14-bar time stop. An 8-bar cooldown prevents churn.
 - **Impact cap** — every buy is shrunk until modelled pool impact is at
   most ~9 bps, so thin meme pools never eat the edge.
 - **Guardrails** — a late tiny-trade filler guarantees the 8-trade minimum
@@ -28,9 +30,9 @@ Beat equal-weight buy-and-hold without knowing the regime in advance:
 - **Deterministic** — no clock, no randomness, no network: the two graded
   executions produce byte-identical action logs.
 
-Local replay on the kit's dev window (approximate fill model, honest
-numbers): net PnL ≈ −$8 on $10,000 vs ≈ −$312 for buy-and-hold, 14 trades,
-max drawdown ≈ 0.5%. The final window is unseen; nothing here is a promise.
+Kit `grade-local` on the dev window (136 bars, honest numbers): net PnL
+≈ +$32 on $10,000 vs ≈ −$869 for buy-and-hold, 18 trades, max drawdown
+≈ 0.5%. The final window is unseen; nothing here is a promise.
 
 ## Run it
 

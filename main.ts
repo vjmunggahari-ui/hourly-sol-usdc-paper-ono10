@@ -2,9 +2,10 @@
 //
 // Design: beat equal-weight buy-and-hold over a 72-bar hourly window without
 // knowing the regime in advance.
-//   - In an uptrend: stay invested, concentrated in the strongest names
-//     (momentum / trend-pullback entries, up to 4 positions near the 25%
-//     weight cap), so exposure beats the equal-weight baseline.
+//   - Entries are washed-out dips that have started to bounce, sized
+//     small (8-16% of equity, at most 3 positions): in local replay,
+//     breakout/pullback entries and larger slices churned fees and lost
+//     to this selective dip-bounce core in both directions.
 //   - In a downtrend: shrink size and position count, buy only washed-out
 //     dips that have started to bounce, and cut losers mechanically, so
 //     cash does the work the baseline cannot.
@@ -27,7 +28,7 @@ const TAKE_PNL = 0.016; // take profit: +1.6% (bank the bounce; costs are ~0.3% 
 const TRAIL_ARM = 0.01; // trailing stop arms after +1% peak PnL
 const TRAIL_GIVEBACK = 0.008; // ...and exits on a 0.8% fall from the peak close
 const TIME_STOP_BARS = 14; // stale position cap: a bounce that has not paid in 14 bars is done
-const COOLDOWN_BARS = 4; // no re-entry in a symbol just exited
+const COOLDOWN_BARS = 8; // no re-entry in a symbol just exited
 const IMPACT_CAP_BPS = 9n; // max modelled pool impact per buy
 const FILLER_START_BAR = 44; // guardrail filler window (scored bars)
 const FILLER_TARGET_TRADES = 10; // comfortably above the 8-trade minimum
@@ -46,7 +47,6 @@ const pendingSell = new Set<string>();
 
 let filledTrades = 0;
 let lastEntryBar = -100;
-let starterDone = false;
 
 /** Price as a plain number at the symbol's price_scale (ratios only). */
 function priceOf(state: BarsState, symbol: string): number | null {
@@ -150,8 +150,8 @@ await runBars({
     const weak = regime < -0.03;
     const soft = regime < -0.01;
     const strong = regime > 0.015 && breadth >= 0.5;
-    const maxPositions = weak ? 3 : 4;
-    const sizeFrac = weak ? 0.12 : soft ? 0.15 : strong ? 0.22 : 0.18;
+    const maxPositions = weak ? 2 : 3;
+    const sizeFrac = weak ? 0.08 : soft ? 0.1 : strong ? 0.16 : 0.13;
 
     // ---- mechanical exits
     let cashBudget = state.cash;
@@ -191,26 +191,7 @@ await runBars({
     const heldCount = state.positions.size - pendingSell.size + pendingBuy.size;
     const room = Math.min(maxPositions, state.hello.caps.max_open_positions) - heldCount;
     const orderRoom = state.hello.caps.max_orders_per_bar - orders.length;
-
-    // ---- starter basket: no warm-up history means no signal yet; hold the
-    // liquid majors at modest size (managed by the same exits) instead of
-    // sitting in cash while buy-and-hold compounds an opening rally.
     const historyBars = Math.max(0, ...[...closes.values()].map((h) => h.length));
-    if (!starterDone && bar === 0 && historyBars < 8) {
-      starterDone = true;
-      for (const symbol of ['SOL', 'WETH', 'JITOSOL']) {
-        if (orders.length >= state.hello.caps.max_orders_per_bar) break;
-        if (!state.symbols.has(symbol) || state.close(symbol) === null) continue;
-        const amount = sizedBuy(state, symbol, 0.13, cashBudget);
-        if (amount === 0n) continue;
-        orders.push({ side: 'buy', symbol, notional_quote_units: amount, max_slippage_bps: MAX_SLIPPAGE_BPS });
-        pendingBuy.set(symbol, bar);
-        cashBudget -= amount;
-        lastEntryBar = bar;
-      }
-      return orders;
-    }
-    starterDone = true;
 
     // ---- guardrail filler: guarantee the trade minimum with tiny trips
     if (bar >= FILLER_START_BAR && filledTrades + orders.length < FILLER_TARGET_TRADES && orderRoom > 0) {
@@ -236,8 +217,9 @@ await runBars({
     }
 
     if (room <= 0 || orderRoom <= 0 || bar >= NO_NEW_BUYS_AFTER) return orders;
-    // Need a few bars of history before any signal means anything.
-    if (historyBars < 6) return orders;
+    // Need a full 24-bar lookback before the dip signal means anything;
+    // trading on shorter history churned fees in local replay.
+    if (historyBars < 25) return orders;
 
     // ---- entry candidates
     interface Candidate { symbol: string; score: number; frac: number }
@@ -252,20 +234,13 @@ await runBars({
       const r12 = ret(hist, 12) ?? 0;
       const r24 = ret(hist, 24) ?? 0;
       const dip = dipFromHigh(hist, 24) ?? 0;
-      const emaFast = ema(hist, 6);
-      const emaSlow = ema(hist, 18);
-      const uptrend = emaFast !== null && emaSlow !== null && emaFast > emaSlow;
       const last = hist[hist.length - 1]!;
       const prev = hist[hist.length - 2]!;
       const bouncing = last > prev;
 
       // A: washed-out dip that has started to bounce, not a falling knife.
-      const dipBounce = hist.length >= 25 && dip <= -0.025 && r3 >= 0.003 && r24 >= -0.08 && bouncing;
-      // B: momentum breakout near the highs with trend confirmation.
-      const breakout = hist.length >= 13 && r6 >= 0.018 && r12 >= 0.02 && dip >= -0.01 && uptrend;
-      // C: trend pullback — uptrend, modest dip, selling already slowing.
-      const pullback = hist.length >= 25 && uptrend && dip <= -0.012 && dip >= -0.05 && r6 >= -0.005 && r12 > 0;
-      if (!dipBounce && !breakout && !pullback) continue;
+      const dipBounce = hist.length >= 25 && dip <= -0.025 && r3 >= 0.005 && r24 >= -0.08 && bouncing;
+      if (!dipBounce) continue;
 
       // Rank: medium momentum first, dip depth as a bonus for A/C entries,
       // a penalty for chasing a vertical 3-bar spike.
